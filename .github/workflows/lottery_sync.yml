@@ -13,7 +13,20 @@ on:
     # are ready in the Sheet well before users open the app in the morning.
     - cron: '30 18 * * *'  # 12:00 AM IST (18:30 UTC) — Midnight predictions
 
-  workflow_dispatch:        # Allows manual trigger from GitHub Actions tab
+  workflow_dispatch:        # Used by Cloudflare Worker (exact-minute trigger) & manual runs
+    inputs:
+      slot:
+        description: 'Draw slot to sync (leave "all" for full manual sync)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - dear_1pm
+          - kerala
+          - dear_6pm
+          - dear_8pm
+          - midnight
 
 jobs:
   sync-lottery-data:
@@ -30,51 +43,45 @@ jobs:
         run: pip install requests PyMuPDF pytz
 
       # ── Step 1: Fetch Dear Lottery result ──────────────────────────────────
-      # Skipped on the midnight-only cron ('18' UTC = midnight IST)
+      # Runs on Dear slots (1PM / 6PM / 8PM) or manual 'all'; skipped on Kerala & Midnight
       - name: Run Dear Lottery fetcher
         if: >
-          github.event_name == 'workflow_dispatch' ||
-          contains(github.event.schedule, '7') ||
-          contains(github.event.schedule, '12') ||
-          contains(github.event.schedule, '14')
+          (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || inputs.slot == 'dear_1pm' || inputs.slot == 'dear_6pm' || inputs.slot == 'dear_8pm')) ||
+          (github.event_name == 'schedule' && (contains(github.event.schedule, '7') || contains(github.event.schedule, '12') || contains(github.event.schedule, '14')))
         env:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
-          EVENT_NAME: ${{ github.event_name }}
-          SCHEDULE_CRON: ${{ github.event.schedule }}
+          EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' && (inputs.slot == 'dear_1pm' || inputs.slot == 'dear_6pm' || inputs.slot == 'dear_8pm' || inputs.slot == 'midnight')) && 'schedule' || github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule || (inputs.slot == 'dear_1pm' && '50 7 * * *') || (inputs.slot == 'dear_6pm' && '50 12 * * *') || (inputs.slot == 'dear_8pm' && '50 14 * * *') || '' }}
         run: python scripts/lottery_fetcher.py
 
       # ── Step 2: Generate Dear Lottery predictions ───────────────────────────
-      # Runs after result fetchers AND on the midnight cron for next-day prep
+      # Runs after Dear fetchers, at Midnight (all 3 draws), or manual 'all'; skipped on Kerala-only slot
       - name: Run Dear Lottery predictor
         if: >
-          github.event_name == 'workflow_dispatch' ||
-          contains(github.event.schedule, '7') ||
-          contains(github.event.schedule, '12') ||
-          contains(github.event.schedule, '14') ||
-          contains(github.event.schedule, '18')
+          (github.event_name == 'workflow_dispatch' && (inputs.slot || 'all') != 'kerala') ||
+          (github.event_name == 'schedule' && (contains(github.event.schedule, '7') || contains(github.event.schedule, '12') || contains(github.event.schedule, '14') || contains(github.event.schedule, '18')))
         env:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
-          EVENT_NAME: ${{ github.event_name }}
-          SCHEDULE_CRON: ${{ github.event.schedule }}
+          EVENT_NAME: ${{ (github.event_name == 'workflow_dispatch' && (inputs.slot == 'dear_1pm' || inputs.slot == 'dear_6pm' || inputs.slot == 'dear_8pm' || inputs.slot == 'midnight')) && 'schedule' || github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule || (inputs.slot == 'dear_1pm' && '50 7 * * *') || (inputs.slot == 'dear_6pm' && '50 12 * * *') || (inputs.slot == 'dear_8pm' && '50 14 * * *') || (inputs.slot == 'midnight' && '30 18 * * *') || '' }}
         run: python scripts/dear_predictor.py
 
       # ── Step 3: Fetch Kerala Lottery result ────────────────────────────────
-      # Skipped on the midnight cron
+      # Runs ONLY on Kerala slot (4:50 PM IST) or manual 'all'
       - name: Run Kerala Lottery fetcher
         if: >
-          github.event_name == 'workflow_dispatch' ||
-          contains(github.event.schedule, '11')
+          (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || inputs.slot == 'kerala')) ||
+          (github.event_name == 'schedule' && contains(github.event.schedule, '11'))
         env:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
         run: python scripts/kerala_fetcher.py
 
       # ── Step 4: Generate Kerala Lottery predictions ────────────────────────
-      # Runs after Kerala fetcher AND on the midnight cron for next-day prep
+      # Runs on Kerala slot (4:50 PM IST), Midnight prep (12:00 AM IST), or manual 'all'
       - name: Run Kerala Lottery predictor
         if: >
-          github.event_name == 'workflow_dispatch' ||
-          contains(github.event.schedule, '11') ||
-          contains(github.event.schedule, '18')
+          (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || inputs.slot == 'kerala' || inputs.slot == 'midnight')) ||
+          (github.event_name == 'schedule' && (contains(github.event.schedule, '11') || contains(github.event.schedule, '18')))
         env:
           GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
         run: python scripts/kerala_predictor.py
