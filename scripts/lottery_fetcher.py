@@ -195,6 +195,43 @@ def process_lottery_image(url):
 
 
 
+def set_github_output(name, value):
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out:
+        try:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"{name}={value}\n")
+        except Exception as e:
+            print(f"Warning: Could not write GITHUB_OUTPUT: {e}")
+
+
+def fetch_saved_dates_by_tab(webhook_url, tab_names):
+    """Checks Google Sheet (fast ?mode=status first, fallback to full JSON) for already-saved dates."""
+    result = {t: set() for t in tab_names}
+    try:
+        sep = "&" if "?" in webhook_url else "?"
+        status_url = f"{webhook_url}{sep}mode=status"
+        resp = requests.get(status_url, headers={"User-Agent": "LottoZen-Fetcher/2.0"}, timeout=25)
+        resp.raise_for_status()
+        data = resp.json()
+
+        if data.get("mode") == "status":
+            latest_map = data.get("latest", {})
+            for t in tab_names:
+                val = str(latest_map.get(t, "") or "")[:10]
+                if val:
+                    result[t] = {val}
+            return result
+
+        dd = data.get("dynamic_data", {})
+        for t in tab_names:
+            rows = dd.get(t, [])
+            result[t] = {str(r.get("date") or r.get("Date") or "")[:10] for r in rows if (r.get("date") or r.get("Date"))}
+    except Exception as e:
+        print(f"Warning: Sheet pre-check skipped ({e}); proceeding with fetch.")
+    return result
+
+
 def main():
     if not GAS_WEBHOOK_URL:
         print("Error: GAS_WEBHOOK_URL environment variable is not set!")
@@ -206,6 +243,8 @@ def main():
 
     event_name = os.environ.get("EVENT_NAME", "workflow_dispatch")
     schedule_cron = os.environ.get("SCHEDULE_CRON", "")
+    target_slot = os.environ.get("TARGET_SLOT", "all")
+    auto_skip_enabled = (event_name == "schedule" or target_slot not in ("all", ""))
 
     # If the job was scheduled for today but got delayed in the GitHub Actions queue past midnight,
     # the hour will be early morning (e.g., 0-7 AM). No draws happen then, so it MUST be a delayed run for yesterday!
@@ -223,7 +262,6 @@ def main():
         {"time": "6:00 PM", "name": "DEAR DAY",     "url_part": "6pm", "pfx": "DN", "hour": 18},
         {"time": "8:00 PM", "name": "DEAR NIGHT",   "url_part": "8pm", "pfx": "EN", "hour": 20}
     ]
-    rf_hashes = fetch_rf_hashes()
 
     target_draws = []
 
@@ -251,10 +289,31 @@ def main():
             target_draws = valid_draws
             print(f"Manual Run: Processing {len(target_draws)} draws...")
 
+    # Pre-check Google Sheet before hitting lottery websites so retry passes skip cleanly if already saved
+    remaining_draws = []
+    skipped_already_saved = 0
+    if auto_skip_enabled and target_draws:
+        saved_map = fetch_saved_dates_by_tab(GAS_WEBHOOK_URL, [f"Results {d['time']}" for d in target_draws])
+        for d in target_draws:
+            tab_name = f"Results {d['time']}"
+            if date_str_sheets in saved_map.get(tab_name, set()):
+                print(f"Skipping {d['time']} ({date_str_sheets}): Already saved in '{tab_name}'.")
+                skipped_already_saved += 1
+            else:
+                remaining_draws.append(d)
+        if skipped_already_saved == len(target_draws):
+            print("All targeted Dear results are already saved in Sheet. Skipping web scrape & predictor.")
+            set_github_output("skip_predictor", "true")
+            return
+    else:
+        remaining_draws = list(target_draws)
+
+    rf_hashes = fetch_rf_hashes()
     date_str_short = today_date.strftime("%d%m%y")
     for draw in draws:
-        if draw not in target_draws:
-            print(f"Skipping {draw['time']}: Not targeted for this run.")
+        if draw not in remaining_draws:
+            if draw not in target_draws:
+                print(f"Skipping {draw['time']}: Not targeted for this run.")
             continue
 
         slot = draw["url_part"]
