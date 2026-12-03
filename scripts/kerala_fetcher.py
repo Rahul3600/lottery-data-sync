@@ -1,7 +1,7 @@
 import os
 import json
 import urllib.request
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import pytz
 import fitz  # PyMuPDF
 import re
@@ -115,6 +115,36 @@ def get_kerala_draw_info():
         print("Failed to scrape Kerala index:", e)
         return None
 
+def set_github_output(name, value):
+    gh_out = os.environ.get("GITHUB_OUTPUT")
+    if gh_out:
+        try:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"{name}={value}\n")
+        except Exception as e:
+            print(f"Warning: Could not write GITHUB_OUTPUT: {e}")
+
+
+def fetch_saved_dates(webhook_url, tab_name="Kerala Results"):
+    """Checks Google Sheet (fast ?mode=status first, fallback to full JSON) for already-saved dates."""
+    try:
+        sep = "&" if "?" in webhook_url else "?"
+        status_url = f"{webhook_url}{sep}mode=status"
+        resp = requests.get(status_url, headers={"User-Agent": "LottoZen-Fetcher/2.0"}, timeout=25)
+        resp.raise_for_status()
+        data = resp.json()
+
+        if data.get("mode") == "status":
+            latest = str(data.get("latest", {}).get(tab_name, "") or "")[:10]
+            return {latest} if latest else set()
+
+        rows = data.get("dynamic_data", {}).get(tab_name, [])
+        return {str(r.get("date") or r.get("Date") or "")[:10] for r in rows if (r.get("date") or r.get("Date"))}
+    except Exception as e:
+        print(f"Warning: Sheet pre-check skipped ({e}); proceeding with fetch.")
+        return set()
+
+
 def main():
     webhook_url = os.environ.get("GAS_WEBHOOK_URL")
     if not webhook_url:
@@ -123,7 +153,21 @@ def main():
 
     ist = pytz.timezone('Asia/Kolkata')
     today = datetime.now(ist)
-    
+    target_date_check = today - timedelta(days=1) if today.hour < 8 else today
+    target_today_str = target_date_check.strftime("%Y-%m-%d")
+
+    event_name = os.environ.get("EVENT_NAME", "workflow_dispatch")
+    target_slot = os.environ.get("TARGET_SLOT", "all")
+    auto_skip_enabled = (event_name == "schedule" or target_slot not in ("all", ""))
+
+    saved_dates = set()
+    if auto_skip_enabled:
+        saved_dates = fetch_saved_dates(webhook_url, "Kerala Results")
+        if target_today_str in saved_dates:
+            print(f"Kerala Results for {target_today_str} is ALREADY saved in Sheet. Skipping scrape to save GitHub runtime.")
+            set_github_output("skip_predictor", "true")
+            return
+
     info = get_kerala_draw_info()
     if not info:
         if today.hour < 16:
@@ -131,6 +175,10 @@ def main():
             return
             
         print("Target date not found on Kerala Lottery official site. It might be a holiday! Skipping data insertion.")
+        return
+
+    if auto_skip_enabled and info["date_str"] != target_today_str and info["date_str"] in saved_dates:
+        print(f"Today's Kerala draw ({target_today_str}) is not published yet, and {info['date_str']} is already saved in Sheet. Skipping redundant insert.")
         return
         
     pdf_url = info['pdf_url']
