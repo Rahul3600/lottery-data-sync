@@ -262,15 +262,26 @@ def main():
         h = rf_hashes.get(date_str_url, {}).get(slot)
         hash_suffix = f"-{h}" if h else ""
         
-        # 1. Primary: Official Sambad portal with dynamic hash
-        primary_url = f"https://lottery.sambad.com/pdf/lottery-sambad-{slot}-{date_str_url}{hash_suffix}.pdf"
-        # 2. Backup: lotterysambad.com old results download script
+        # 1. Watermark-Free Clean URL (fetchtoday.php for today, lotteryoldresultsdown.php for past)
+        is_today_run = (today_date.date() == datetime.now(ist).date())
+        clean_url = (
+            f"https://www.lotterysambad.com/fetchtoday.php?filename={pfx}{date_str_short}.PDF"
+            if is_today_run else
+            f"https://www.lotterysambad.com/lotteryoldresultsdown.php?filename={pfx}{date_str_short}.PDF"
+        )
+        # 2. Official Sambad portal with dynamic hash (fallback)
+        hashed_url = f"https://lottery.sambad.com/pdf/lottery-sambad-{slot}-{date_str_url}{hash_suffix}.pdf"
+        # 3. Old results script backup
         backup_url = f"https://www.lotterysambad.com/lotteryoldresultsdown.php?filename={pfx}{date_str_short}.PDF"
 
-        ocr_prizes = process_lottery_image(primary_url)
-        used_url = primary_url
+        ocr_prizes = process_lottery_image(clean_url)
+        used_url = clean_url
         if not ocr_prizes:
-            print(f"Primary URL failed for {draw['time']}. Attempting Backup URL: {backup_url}")
+            print(f"Clean URL failed for {draw['time']}. Attempting Official Hashed URL: {hashed_url}")
+            ocr_prizes = process_lottery_image(hashed_url)
+            used_url = hashed_url
+        if not ocr_prizes and clean_url != backup_url:
+            print(f"Hashed URL failed for {draw['time']}. Attempting Backup URL: {backup_url}")
             ocr_prizes = process_lottery_image(backup_url)
             used_url = backup_url
 
