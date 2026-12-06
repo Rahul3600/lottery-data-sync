@@ -52,6 +52,18 @@ jobs:
           TARGET_SLOT: ${{ inputs.slot || 'all' }}
         run: python scripts/lottery_fetcher.py
 
+      # ── Step 1b: Convert expired past-date `fetchtoday.php` URLs to `lotteryoldresultsdown.php` ──
+      # Runs automatically at Midnight (12:00 AM IST), Dear 1 PM (unless retry skipped), or manual 'all'
+      - name: Migrate past Dear source_url to archive format
+        if: >
+          steps.dear_fetch.outputs.skip_predictor != 'true' && (
+            (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || (inputs.slot || 'all') == 'midnight' || inputs.slot == 'dear_1pm')) ||
+            (github.event_name == 'schedule' && (contains(github.event.schedule, '18') || contains(github.event.schedule, '7')))
+          )
+        env:
+          GAS_WEBHOOK_URL: ${{ secrets.GAS_WEBHOOK_URL }}
+        run: python scripts/migrate_old_source_urls.py --apply
+
       # ── Step 2: Generate Dear Lottery predictions ───────────────────────────
       # Runs after Dear fetchers (unless retry confirmed already saved), at Midnight, or manual 'all'
       - name: Run Dear Lottery predictor
