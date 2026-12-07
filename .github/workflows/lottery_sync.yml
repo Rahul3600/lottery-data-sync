@@ -23,6 +23,7 @@ on:
           - dear_6pm
           - dear_8pm
           - midnight
+          - migrate_urls
 
 jobs:
   sync-lottery-data:
@@ -53,11 +54,11 @@ jobs:
         run: python scripts/lottery_fetcher.py
 
       # ── Step 1b: Convert expired past-date `fetchtoday.php` URLs to `lotteryoldresultsdown.php` ──
-      # Runs automatically at Midnight (12:00 AM IST), Dear 1 PM (unless retry skipped), or manual 'all'
+      # Runs at Midnight (12:00 AM), post-midnight archive retries (12:30/1:00/6:30 AM), Dear 1 PM, or manual 'all'
       - name: Migrate past Dear source_url to archive format
         if: >
           steps.dear_fetch.outputs.skip_predictor != 'true' && (
-            (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || (inputs.slot || 'all') == 'midnight' || inputs.slot == 'dear_1pm')) ||
+            (github.event_name == 'workflow_dispatch' && ((inputs.slot || 'all') == 'all' || (inputs.slot || 'all') == 'midnight' || inputs.slot == 'migrate_urls' || inputs.slot == 'dear_1pm')) ||
             (github.event_name == 'schedule' && (contains(github.event.schedule, '18') || contains(github.event.schedule, '7')))
           )
         env:
@@ -69,7 +70,7 @@ jobs:
       - name: Run Dear Lottery predictor
         if: >
           steps.dear_fetch.outputs.skip_predictor != 'true' && (
-            (github.event_name == 'workflow_dispatch' && (inputs.slot || 'all') != 'kerala') ||
+            (github.event_name == 'workflow_dispatch' && (inputs.slot || 'all') != 'kerala' && inputs.slot != 'migrate_urls') ||
             (github.event_name == 'schedule' && (contains(github.event.schedule, '7') || contains(github.event.schedule, '12') || contains(github.event.schedule, '14') || contains(github.event.schedule, '18')))
           )
         env:
