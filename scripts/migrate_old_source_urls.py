@@ -44,18 +44,20 @@ TAB_SLOT_MAP = {
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 
 
-def is_valid_pdf_url(url, timeout=12):
+def is_valid_pdf_url(url, timeout=14):
     """Verify URL actually serves a real PDF (`%PDF`), not 'File Not Uploaded' HTML."""
-    try:
-        r = requests.get(url, stream=True, timeout=timeout, headers=HEADERS, verify=False)
-        if r.status_code != 200:
+    for _attempt in range(2):
+        try:
+            r = requests.get(url, stream=True, timeout=timeout, headers=HEADERS, verify=False)
+            if r.status_code != 200:
+                r.close()
+                return False
+            chunk = next(r.iter_content(chunk_size=16), b"")
             r.close()
-            return False
-        chunk = next(r.iter_content(chunk_size=16), b"")
-        r.close()
-        return chunk.startswith(b"%PDF")
-    except Exception:
-        return False
+            return chunk.startswith(b"%PDF")
+        except Exception:
+            continue
+    return False
 
 
 def fetch_rf_hashes():
@@ -138,6 +140,7 @@ def migrate_stale_urls(webhook_url, dry_run=False, today_ist_str=None):
     dynamic_data = resp.json().get("dynamic_data", {})
 
     pending_updates = []
+    skipped_items = []
     rf_hashes_cache = None
 
     for tab_name in DEAR_RESULT_TABS:
@@ -158,6 +161,7 @@ def migrate_stale_urls(webhook_url, dry_run=False, today_ist_str=None):
                 new_url = build_archive_candidate(date_val, tab_name, src_url, rf_hashes=rf_hashes_cache)
             if not new_url:
                 print(f"  [SKIP] {tab_name} {date_val}: archive PDF not ready yet ({src_url}).")
+                skipped_items.append({"tab_name": tab_name, "date": date_val, "source_url": src_url})
                 continue
 
             time_val = str(row.get("time") or row.get("Time") or TAB_SLOT_MAP[tab_name][2]).lstrip("'").strip()
@@ -172,15 +176,33 @@ def migrate_stale_urls(webhook_url, dry_run=False, today_ist_str=None):
 
     if not pending_updates:
         print("All past Dear Result URLs are already in archive format. Nothing to update.")
-        return {"checked": len(DEAR_RESULT_TABS), "migrated": 0}
+        return {
+            "checked": len(DEAR_RESULT_TABS),
+            "found": len(skipped_items),
+            "migrated": 0,
+            "skipped": skipped_items,
+            "updates": [],
+        }
 
     print(f"Found {len(pending_updates)} past row(s) with stale fetchtoday.php URL(s):")
     for item in pending_updates:
         print(f"  -> {item['tab_name']} | {item['date']} | {item['old_url']}  ==>  {item['source_url']}")
 
+    preview_updates = [
+        {"tab_name": u["tab_name"], "date": u["date"], "old_url": u["old_url"], "source_url": u["source_url"]}
+        for u in pending_updates
+    ]
+
     if dry_run:
         print("[DRY-RUN] Skipping GAS write.")
-        return {"checked": len(DEAR_RESULT_TABS), "migrated": len(pending_updates)}
+        return {
+            "checked": len(DEAR_RESULT_TABS),
+            "found": len(pending_updates) + len(skipped_items),
+            "migrated": len(pending_updates),
+            "dry_run": True,
+            "skipped": skipped_items,
+            "updates": preview_updates,
+        }
 
     # 1. Preferred path: surgical cell-only batch update via gas_backend.js `update_source_urls`
     batch_payload = {
@@ -206,7 +228,13 @@ def migrate_stale_urls(webhook_url, dry_run=False, today_ist_str=None):
         pass
 
     if ok_batch:
-        return {"checked": len(DEAR_RESULT_TABS), "migrated": len(pending_updates)}
+        return {
+            "checked": len(DEAR_RESULT_TABS),
+            "found": len(pending_updates) + len(skipped_items),
+            "migrated": len(pending_updates),
+            "skipped": skipped_items,
+            "updates": preview_updates,
+        }
 
     # 2. Backwards-compatible fallback: upsert each row via existing `action: "insert"`
     print("Note: Older GAS deployment detected (update_source_urls unavailable); using compatible row upsert...")
@@ -222,7 +250,13 @@ def migrate_stale_urls(webhook_url, dry_run=False, today_ist_str=None):
         print(f"  Fallback update {u['tab_name']} {u['date']}: {fb_resp.status_code} {fb_resp.text}")
         if fb_resp.status_code == 200:
             migrated += 1
-    return {"checked": len(DEAR_RESULT_TABS), "migrated": migrated}
+    return {
+        "checked": len(DEAR_RESULT_TABS),
+        "found": len(pending_updates) + len(skipped_items),
+        "migrated": migrated,
+        "skipped": skipped_items,
+        "updates": preview_updates,
+    }
 
 
 def resolve_webhook_url(cli_url=""):
